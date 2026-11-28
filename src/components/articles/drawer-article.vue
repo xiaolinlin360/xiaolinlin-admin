@@ -92,17 +92,32 @@
             :on-change="handleAttachChange"
             class="attach-upload">
             <el-icon><UploadFilled /></el-icon>
-            <span class="attach-tip">把附件拖到这里，或点击选择（单个 ≤ 50MB）</span>
+            <span class="attach-tip"
+              >把附件拖到这里，或点击选择（单个 ≤ 200MB，超过 5MB 自动分片、可断点续传）</span
+            >
           </el-upload>
 
           <ul v-if="attachments.length" class="attach-list">
             <li v-for="(item, index) in attachments" :key="item.key">
-              <el-icon class="doc-icon"><Document /></el-icon>
-              <span class="name" :title="item.name">{{ item.name }}</span>
-              <span v-if="item.isNew" class="badge">待上传</span>
-              <el-icon class="remove" title="移除" @click="removeAttachment(index)">
-                <Close />
-              </el-icon>
+              <div class="attach-line">
+                <el-icon class="doc-icon"><Document /></el-icon>
+                <span class="name" :title="item.name">{{ item.name }}</span>
+                <span v-if="item.isNew && item.progress === undefined" class="badge">待上传</span>
+                <span v-else-if="item.progress !== undefined && item.progress < 100" class="badge">
+                  {{ item.progress }}%
+                </span>
+                <el-icon class="remove" title="移除" @click="removeAttachment(index)">
+                  <Close />
+                </el-icon>
+              </div>
+
+              <!-- 分片上传时按片推进，传完自动收起 -->
+              <el-progress
+                v-if="item.progress !== undefined && item.progress < 100"
+                class="attach-progress"
+                :percentage="item.progress"
+                :show-text="false"
+                :stroke-width="3" />
             </li>
           </ul>
         </div>
@@ -125,7 +140,7 @@ import { ref, computed } from 'vue'
 import { ElMessage, type FormInstance, type FormRules, type UploadFile } from 'element-plus'
 import type { UploadInstance } from 'element-plus'
 import { UploadFilled, Document, Close } from '@element-plus/icons-vue'
-import http from '@/utils/http'
+import { uploadFile } from '@/utils/upload'
 import { toAbsoluteUrl } from '@/utils/asset'
 import { getArticleDetail, insertArticle, updateArticle } from '@/api/blog'
 import { getSubset, type SubsetRef } from '@/api/subsets'
@@ -135,12 +150,6 @@ const emit = defineEmits<{
   (e: 'success'): void
 }>()
 
-interface UploadRes {
-  code: number
-  message: string
-  data: { id: string; url: string; file_name: string; size: number; type: string }
-}
-
 /** 待提交的附件：要么是已存在的记录（有 id），要么是新选的文件（有 file） */
 interface PendingAttachment {
   key: string
@@ -148,6 +157,8 @@ interface PendingAttachment {
   file?: File
   id?: string
   isNew?: boolean
+  /** 分片上传进度 0~100，没开始传就是 undefined */
+  progress?: number
 }
 
 const visible = ref(false)
@@ -208,7 +219,7 @@ const resetState = () => {
   coverFile.value = null
   coverFileId.value = ''
   if (coverObjectUrl) {
-    URL.revokeObjectURL(coverObjectUrl)
+    URL.revokeObjectURL(coverObjectUrl) //释放一个由 URL.createObjectURL() 创建的临时对象 URL
     coverObjectUrl = ''
   }
   coverPreview.value = ''
@@ -231,7 +242,7 @@ const open = async (id?: string) => {
     await loadSubsets()
     if (!id) return
 
-    const res = await getArticleDetail(id)
+    const res = await getArticleDetail(id) //拿文章数据渲染
     const d = res.data
 
     formModel.value = {
@@ -280,6 +291,9 @@ const handleCoverChange = (uploadFile: UploadFile) => {
   coverFileId.value = '' // 换了新封面，旧 id 作废
 }
 
+/**
+ * 清除coverObjectUrl注册，防止占用内存
+ */
 const handleRemoveCover = () => {
   if (coverObjectUrl) {
     URL.revokeObjectURL(coverObjectUrl)
@@ -297,13 +311,13 @@ const handleAttachChange = (uploadFile: UploadFile) => {
   attachUploadRef.value?.clearFiles()
   if (!raw) return
 
-  if (raw.size > 50 * 1024 * 1024) {
-    ElMessage.error(`「${raw.name}」超过 50MB`)
+  if (raw.size > 200 * 1024 * 1024) {
+    ElMessage.error(`「${raw.name}」超过 200MB`)
     return
   }
   const duplicated = attachments.value.some(
     (a) => (a.file && a.file.name === raw.name && a.file.size === raw.size) || a.name === raw.name
-  )
+  ) //校验上传附件的每一项是否会重复
   if (duplicated) {
     ElMessage.warning('该附件已添加')
     return
@@ -312,18 +326,14 @@ const handleAttachChange = (uploadFile: UploadFile) => {
   attachments.value.push({ key: makeKey(), name: raw.name, file: raw, isNew: true })
 }
 
+/**
+ * 删掉去掉一个附件
+ */
 const removeAttachment = (index: number) => {
   attachments.value.splice(index, 1)
 }
 
 // ================= 提交：先补传封面与附件，再一次性提交表单 =================
-
-const uploadToServer = async (file: File) => {
-  const form = new FormData()
-  form.append('file', file)
-  const res = await http.post<any, UploadRes>('/files/uploadFile', form, { timeout: 120000 })
-  return res.data
-}
 
 const handleSubmit = async () => {
   if (!formRef.value) return
@@ -342,7 +352,7 @@ const handleSubmit = async () => {
     // 1. 封面
     let coverId: string | null = coverFileId.value || null
     if (coverFile.value) {
-      const r = await uploadToServer(coverFile.value)
+      const r = await uploadFile(coverFile.value)
       coverId = r.id
       coverFileId.value = r.id
       coverFile.value = null
@@ -356,7 +366,11 @@ const handleSubmit = async () => {
         continue
       }
       if (!item.file) continue
-      const r = await uploadToServer(item.file)
+      // 分片上传时会把 0~100 的进度回调过来，直接挂在这一行上
+      const r = await uploadFile(item.file, (percent) => {
+        item.progress = percent
+      })
+      item.progress = 100
       item.id = r.id
       item.name = r.file_name || item.name
       item.file = undefined
@@ -487,13 +501,24 @@ defineExpose({ open })
   padding: 0;
 
   li {
+    /* 里面多了一行进度条，所以改成纵向排 */
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    gap: 6px;
     padding: 6px 10px;
     border-radius: 6px;
     background-color: $my-bg-hover;
     font-size: 13px;
+
+    .attach-line {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .attach-progress {
+      width: 100%;
+    }
 
     & + li {
       margin-top: 6px;
