@@ -69,14 +69,14 @@
           placeholder="列表页展示的摘要，最多 400 字" />
       </el-form-item>
 
-      <!-- 正文：纯文本（只有随笔用 Markdown） -->
+      <!-- 正文： Markdown -->
       <el-form-item label="正文" prop="content">
         <el-input
           v-model="formModel.content"
           type="textarea"
           :rows="12"
           resize="vertical"
-          placeholder="请输入正文（纯文本）"
+          placeholder="请输入正文（纯文本或md格式）"
           class="content-input" />
       </el-form-item>
 
@@ -336,8 +336,7 @@ const handleSubmit = async () => {
 
   submitting.value = true
   try {
-    const needUpload =
-      !!coverFile.value || attachments.value.some((a) => !a.id && a.file)
+    const needUpload = !!coverFile.value || attachments.value.some((a) => !a.id && a.file)
     if (needUpload) ElMessage.info('正在上传封面与附件...')
 
     // 1. 封面
