@@ -42,8 +42,9 @@ import MenuBar from '@/components/bar/MenuBar.vue'
 }
 
 .layout-sidebar {
-  width: 220px; /* 侧边栏固定宽度 */
-  flex-shrink: 0; /* 防止侧边栏被压缩 */
+  /* 宽度由 MenuBar 自己管（它要在 220px / 64px 之间过渡），
+     这里只做「不被压缩」的占位，避免两处写死宽度不同步 */
+  flex: none;
   height: 100%;
 }
 

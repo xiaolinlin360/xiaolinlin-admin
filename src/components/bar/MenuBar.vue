@@ -1,8 +1,20 @@
 <template>
-  <aside class="menu-bar">
+  <aside class="menu-bar" :class="{ collapsed }">
+    <!-- 顶部：收起时只剩一个小 logo，右边是收起/展开按钮 -->
+    <div class="menu-head">
+      <el-tooltip :content="collapsed ? '展开菜单' : '收起菜单'" placement="right">
+        <button class="toggle-btn" type="button" @click="toggleCollapsed">
+          <el-icon>
+            <Expand v-if="collapsed" />
+            <Fold v-else />
+          </el-icon>
+        </button>
+      </el-tooltip>
+    </div>
+
     <ul class="menu-list">
       <li v-for="item in menuList" :key="item.path">
-        <!-- 一级菜单 -->
+        <!-- 一级菜单：收起时只留图标，用 tooltip 补名字 -->
         <div
           class="menu-item"
           :class="{ active: currentPath === item.path }"
@@ -10,14 +22,16 @@
           <el-icon class="menu-icon" :size="18">
             <component :is="item.icon" />
           </el-icon>
-          <span class="menu-title">{{ item.name }}</span>
-          <el-icon v-if="item.children" class="menu-arrow" :class="{ open: isOpen(item) }">
-            <ArrowDown />
-          </el-icon>
+          <template v-if="!collapsed">
+            <span class="menu-title">{{ item.name }}</span>
+            <el-icon v-if="item.children" class="menu-arrow" :class="{ open: isOpen(item) }">
+              <ArrowDown />
+            </el-icon>
+          </template>
         </div>
 
-        <!-- 二级菜单 -->
-        <ul v-if="item.children" v-show="isOpen(item)" class="sub-list">
+        <!-- 二级菜单：收起时整组不显示 -->
+        <ul v-if="item.children && !collapsed" v-show="isOpen(item)" class="sub-list">
           <li
             v-for="child in item.children"
             :key="child.path"
@@ -44,14 +58,17 @@ import {
   Document,
   Camera,
   EditPen,
-  MagicStick,
   Grid,
   Setting,
   User,
   Lock,
   UserFilled,
   ArrowDown,
+  Expand,
+  Fold,
+  MagicStick,
 } from '@element-plus/icons-vue'
+import { useLayout } from '@/composables/useLayout'
 
 // 定义菜单数据结构：有 children 就是可展开的父菜单
 interface MenuItem {
@@ -84,6 +101,7 @@ const menuList: MenuItem[] = [
 
 const route = useRoute()
 const router = useRouter()
+const { collapsed, setCollapsed, toggleCollapsed } = useLayout()
 
 // 当前激活的路由路径
 const currentPath = computed(() => route.path)
@@ -106,6 +124,12 @@ const isOpen = (item: MenuItem) => opened.value === item.path
 // 点一级菜单：有子菜单就展开/收起，没有就跳转
 const handleMenuClick = (item: MenuItem) => {
   if (item.children) {
+    // 收起状态下点它，先把侧栏展开再打开这一组，不然用户看不到子项
+    if (collapsed.value) {
+      setCollapsed(false)
+      opened.value = item.path
+      return
+    }
     opened.value = isOpen(item) ? '' : item.path
     return
   }
@@ -117,14 +141,15 @@ const handleMenuClick = (item: MenuItem) => {
 .menu-bar {
   width: 220px;
   height: 100%;
-  // 替换为：全局卡片背景（白天白/夜间深蓝），或使用 $my-bg-page
+  display: flex;
+  flex-direction: column;
   background-color: $my-bg-page;
-  // 补充一根右边框，让侧边栏在视觉上和右侧主内容区有分隔感
   border-right: 1px solid $my-border-color;
-  padding: 16px 12px;
+  padding: 12px;
   box-sizing: border-box;
   overflow-y: auto;
   transition:
+    width 0.2s ease,
     background-color 0.3s,
     border-color 0.3s;
 
@@ -132,12 +157,58 @@ const handleMenuClick = (item: MenuItem) => {
   &::-webkit-scrollbar {
     display: none;
   }
+
+  // 收起：只留一列图标
+  &.collapsed {
+    width: 64px;
+    padding: 12px 8px;
+    align-items: center;
+
+    // logo 和折叠按钮改上下排，64px 宽挤一行会很难看
+    .menu-head {
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+  }
 }
 
+/* ---------- 顶部 ---------- */
+.menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  margin-bottom: 10px;
+
+  .toggle-btn {
+    margin-left: auto;
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: $my-text-sub;
+    cursor: pointer;
+    transition:
+      background-color 0.2s,
+      color 0.2s;
+
+    &:hover {
+      background-color: $my-bg-hover;
+      color: $my-text-main;
+    }
+  }
+}
+
+/* ---------- 菜单项 ---------- */
 .menu-list {
   list-style: none;
   padding: 0;
   margin: 0;
+  width: 100%;
 }
 
 .menu-item {
@@ -148,19 +219,14 @@ const handleMenuClick = (item: MenuItem) => {
   margin-bottom: 8px;
   border-radius: 8px;
   cursor: pointer;
-  // 替换为：全局次要文字颜色
   color: $my-text-sub;
   font-size: 14px;
   font-weight: 500;
   transition: all 0.2s ease-in-out;
 
-  // 悬停效果
   &:hover:not(.active) {
-    // 替换为：全局悬停背景色
     background-color: $my-bg-hover;
-    // 替换为：全局主文字颜色（让悬停时文字变深/变亮）
     color: $my-text-main;
-    // 替换为：全局阴影变量
     box-shadow: 0 2px 8px $my-shadow-color;
   }
 
@@ -195,6 +261,13 @@ const handleMenuClick = (item: MenuItem) => {
       transform: rotate(180deg);
     }
   }
+}
+
+// 收起时图标居中、去掉文字留白
+.menu-bar.collapsed .menu-item {
+  justify-content: center;
+  padding: 12px 0;
+  gap: 0;
 }
 
 // 二级菜单
