@@ -44,6 +44,7 @@ import {
   Document,
   Camera,
   EditPen,
+  MagicStick,
   Grid,
   Setting,
   User,
@@ -68,6 +69,7 @@ const menuList: MenuItem[] = [
   { name: '摄影图库', path: '/gallery', icon: Camera },
   { name: '随笔随记', path: '/notes', icon: EditPen },
   { name: '资源分享', path: '/resources', icon: Grid },
+  { name: 'AI 助手', path: '/agent', icon: MagicStick },
   {
     name: '设置',
     path: '/settings',

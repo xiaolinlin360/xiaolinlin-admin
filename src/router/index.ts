@@ -11,6 +11,7 @@ import ResourcesView from '@/views/IndexView/ResourcesView.vue'
 import SettingsProfileView from '@/views/IndexView/settings/ProfileView.vue'
 import SettingsSecurityView from '@/views/IndexView/settings/SecurityView.vue'
 import SettingsUsersView from '@/views/IndexView/settings/UsersView.vue'
+import AgentView from '@/views/IndexView/AgentView.vue'
 import BlogView from '@/views/IndexView/BlogView.vue'
 import LoginView from '@/views/login.vue'
 
@@ -51,6 +52,11 @@ const routes = [
         path: '/resources',
         name: 'Resources',
         component: ResourcesView,
+      },
+      {
+        path: '/agent',
+        name: 'Agent',
+        component: AgentView,
       },
       {
         // 设置拆成三个子页，父级不渲染组件，直接复用 IndexView 的 router-view
