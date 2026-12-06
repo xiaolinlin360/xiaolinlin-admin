@@ -1,6 +1,6 @@
 <template>
   <aside class="menu-bar" :class="{ collapsed }">
-    <!-- 顶部：收起时只剩一个小 logo，右边是收起/展开按钮 -->
+    <!-- 顶部：收起时只剩图标以及收起/展开按钮 -->
     <div class="menu-head">
       <el-tooltip :content="collapsed ? '展开菜单' : '收起菜单'" placement="right">
         <button class="toggle-btn" type="button" @click="toggleCollapsed">
