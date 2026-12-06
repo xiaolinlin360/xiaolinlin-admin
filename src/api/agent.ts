@@ -1,11 +1,16 @@
 import http from '@/utils/http'
 
-/** 一条会话消息（OpenAI 格式，前端只负责原样存取，不解析结构） */
+/**
+ * 一条会话消息：LangChain 的 stored 形状，前端只负责原样存取、不解析。
+ * type 是 human / ai / tool / system，正文在 data.content 里。
+ */
 export interface AgentMessage {
-  role: 'system' | 'user' | 'assistant' | 'tool'
-  content?: string | null
-  tool_calls?: unknown[]
-  tool_call_id?: string
+  type: 'human' | 'ai' | 'tool' | 'system'
+  data: {
+    content?: string | null
+    tool_calls?: unknown[]
+    tool_call_id?: string
+  }
 }
 
 /** 模型想执行、但被 harness 拦下来的写操作 */

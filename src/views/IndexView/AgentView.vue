@@ -183,11 +183,11 @@ const openSession = async (id: string) => {
     rounds.value = 0
     pending.value = null
     bubbles.value = messages
-      .filter((msg) => (msg.role === 'user' || msg.role === 'assistant') && msg.content)
+      .filter((msg) => (msg.type === 'human' || msg.type === 'ai') && msg.data?.content)
       .map((msg) => ({
         id: makeId(),
-        role: msg.role as 'user' | 'assistant',
-        content: msg.content as string,
+        role: msg.type === 'human' ? 'user' : 'assistant',
+        content: msg.data.content as string,
       }))
     toBottom()
   } catch {
