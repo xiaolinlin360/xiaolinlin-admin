@@ -28,41 +28,35 @@ export const readSSE = async (
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   })
-
-  if (!res.ok || !res.body) {
-    throw new Error(`流式接口返回了 HTTP ${res.status}`)
-  }
+  if (!res.ok || !res.body) throw new Error(`流式接口返回了 HTTP ${res.status}`)
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
-  let buffer = '' // 存「还没收完整」的那一截
+  let buffer = ''
 
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
-    // stream: true —— 防止一个汉字被切成两半时解码出错
+
+    // stream: true 必须保留：汉字可能被切在两 chunk 之间
     buffer += decoder.decode(value, { stream: true })
-    // 按空行切成一条条消息
-    const chunks = buffer.split('\n\n')
-    buffer = chunks.pop() || '' // 最后一段大概率没收完，留到下一轮再拼
-    console.log('2' + chunks)
 
-    for (const chunk of chunks) {
-      let event = 'message'
-      let data = ''
+    // 一条消息以空行结尾，找到一个切一个
+    let idx: number
 
-      for (const line of chunk.split('\n')) {
-        if (line.startsWith('event:')) event = line.slice(6).trim()
-        else if (line.startsWith('data:')) data += line.slice(5).trim()
-      }
-      console.log(event, data)
+    while ((idx = buffer.indexOf('\n\n')) !== -1) {
+      const raw = buffer.slice(0, idx)
+      buffer = buffer.slice(idx + 2)
+      console.log(raw)
+
+      const event = /^event:\s*(.+)$/m.exec(raw)?.[1].trim() || 'message'
+      const data = /^data:\s*(.+)$/m.exec(raw)?.[1].trim()
       if (!data) continue
 
-      // 后端发的一定是合法 JSON；真解析失败就跳过这一条，别让整个流崩掉
       try {
         onEvent(event, JSON.parse(data))
       } catch {
-        console.warn('[sse] 这一条 data 解析失败，跳过：', data)
+        console.warn('[sse] data 解析失败，跳过：', data)
       }
     }
   }
