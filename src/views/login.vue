@@ -77,8 +77,18 @@ const handleSubmit = async () => {
   loading.value = true
   try {
     const res = await login({ name: form.name.trim(), password: form.password })
-    userStore.setUserData(res.data.user)
-    userStore.setToken(res.data.token)
+
+    // 后端信封：{ code, message, data: { token, user } }。
+    // 显式校验一次，别让契约漂移变成「静默存了个空 token」。
+    const token = res?.data?.token
+    const user = res?.data?.user
+    if (!token || !user) {
+      ElMessage.error('登录响应缺少 token，请检查后端 /user/login 的返回格式')
+      return
+    }
+
+    userStore.setUserData(user)
+    userStore.setToken(token)
     ElMessage.success('登录成功')
 
     // 回到被拦截前想去的页面；没有就进总览

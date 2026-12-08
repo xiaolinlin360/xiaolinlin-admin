@@ -3,7 +3,16 @@ import { useUserStore } from '@/stores/index.ts'
 import { ElMessage } from 'element-plus'
 import router from '@/router/index.ts'
 
-const url = 'http://localhost:3001'
+/**
+ * 后端地址必须来自环境变量，绝不要把 localhost 写死：
+ * 生产包一旦写死 localhost，线上页面连的是「访问者自己的电脑」，
+ * 只有你自己能登录，别人打开就是一堆 401 / 连接失败。
+ *
+ *   .env.development → http://localhost:3001
+ *   .env.production  → https://api.xiaolinlin.xyz
+ */
+const url = import.meta.env.VITE_API_BASE
+
 const http = axios.create({
   baseURL: url,
   timeout: 5000,
@@ -24,7 +33,6 @@ http.interceptors.request.use(
   (config) => {
     // 在发送请求之前做些什么
     const userStore = useUserStore()
-    console.log(userStore.token)
 
     if (userStore.token) {
       config.headers.Authorization = userStore.token
@@ -56,8 +64,10 @@ http.interceptors.response.use(
     // 401 且不是登录请求 = token 过期/无效：清登录态并回登录页
     if (status === 401 && !isLoginRequest) {
       const userStore = useUserStore()
+      // 区分「本来就没登录态」和「登录态失效」，否则排查时永远看到同一句提示
+      const hadToken = Boolean(userStore.token)
       userStore.logout()
-      ElMessage.error('登录已过期，请重新登录')
+      ElMessage.error(hadToken ? '登录已过期，请重新登录' : '未登录或登录信息丢失，请重新登录')
 
       const current = router.currentRoute.value
       if (current.path !== '/login') {
