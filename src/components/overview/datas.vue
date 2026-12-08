@@ -39,6 +39,7 @@
 // 逻辑代码完全保留，不做改动
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 import * as echarts from 'echarts'
+import { getPageTypes } from '@/api/stats'
 
 const timeRange = ref('week')
 const lineChartRef = ref<HTMLElement | null>(null)
@@ -128,40 +129,94 @@ const initPieChart1 = () => {
   pieChart1.setOption(option)
 }
 
+/**
+ * 内容类型的固定配色：按「类型名」取色，不按数组顺序。
+ *
+ * 为什么不能按索引取色：某周如果「图库」的浏览量超过「文章」，
+ * 排序一变颜色就跟着换了，看起来像数据错了。按名字定死就不会。
+ */
+const TYPE_COLORS: Record<string, string> = {
+  文章: '#2b5cff',
+  图库: '#fbc02d',
+  随笔: '#25df06',
+  留言板: '#f56c6c',
+  首页: '#9c27b0',
+  其他: '#909399',
+}
+
+/**
+ * 数据监测 · 右图：内容类型浏览占比。
+ *
+ * 数据来源：page_views 表（前台每次切页上报一条），按 path 前缀归类成
+ * 文章 / 图库 / 随笔 / 留言板 / 首页 / 其他。
+ * 没有数据时显示「暂无数据」，绝不回退到假数据。
+ */
+const renderPieChart2 = (rows: { name: string; value: number }[]) => {
+  if (!pieChart2) return
+
+  const total = rows.reduce((sum, item) => sum + item.value, 0)
+
+  pieChart2.setOption(
+    {
+      tooltip: { trigger: 'item' },
+      // 图例：没有它，固定的颜色也看不出哪个是哪个
+      legend: {
+        orient: 'vertical',
+        right: '8%',
+        top: 'center',
+        itemWidth: 8,
+        itemHeight: 8,
+        icon: 'circle',
+        textStyle: { color: 'var(--my-text-sub)' },
+      },
+      title: [
+        {
+          text: '浏览总数',
+          subtext: total > 0 ? String(total) : '暂无数据',
+          left: '33%',
+          top: '38%',
+          textAlign: 'center',
+          textStyle: { fontSize: 12, color: 'var(--my-text-sub)' },
+          subtextStyle:
+            total > 0
+              ? { fontSize: 20, color: 'var(--my-text-main)', fontWeight: 'bold' }
+              : { fontSize: 13, color: 'var(--my-text-sub)' },
+        },
+      ],
+      series: [
+        {
+          type: 'pie',
+          radius: ['55%', '75%'],
+          center: ['35%', '50%'],
+          avoidLabelOverlap: false,
+          label: { show: false },
+          labelLine: { show: false },
+          data: rows.map((item) => ({
+            ...item,
+            itemStyle: { color: TYPE_COLORS[item.name] },
+          })),
+        },
+      ],
+    },
+    true // notMerge：切换「近一周/近一月」时清掉上一批扇区
+  )
+}
+
+/** 拉真实数据 */
+const loadPieChart2 = async () => {
+  try {
+    const res = await getPageTypes(timeRange.value as 'week' | 'month')
+    renderPieChart2(res.data ?? [])
+  } catch {
+    renderPieChart2([]) // 接口挂了就显示空图，不显示假数据
+  }
+}
+
 const initPieChart2 = () => {
   if (!pieChart2Ref.value) return
   pieChart2 = echarts.init(pieChart2Ref.value)
-  const option: echarts.EChartsOption = {
-    tooltip: { trigger: 'item' },
-    title: [
-      {
-        text: '访问总数',
-        subtext: '24',
-        left: '50%',
-        top: '38%',
-        textAlign: 'center',
-        textStyle: { fontSize: 12, color: 'var(--my-text-sub)' }, // 适配
-        subtextStyle: { fontSize: 20, color: 'var(--my-text-main)', fontWeight: 'bold' }, // 适配
-      },
-    ],
-    series: [
-      {
-        type: 'pie',
-        radius: ['55%', '75%'],
-        center: ['50%', '50%'],
-        avoidLabelOverlap: false,
-        label: { show: false },
-        labelLine: { show: false },
-        data: [
-          { value: 10, name: '直接访问', itemStyle: { color: '#2b5cff' } },
-          { value: 5, name: '搜索引擎', itemStyle: { color: '#fbc02d' } },
-          { value: 4, name: '邮件营销', itemStyle: { color: '#f56c6c' } },
-          { value: 5, name: '联盟广告', itemStyle: { color: '#e91e63' } },
-        ],
-      },
-    ],
-  }
-  pieChart2.setOption(option)
+  renderPieChart2([]) // 先画个空饼，等接口回来再填
+  loadPieChart2()
 }
 
 const handleResize = () => {
@@ -184,6 +239,9 @@ watch(timeRange, (val) => {
     },
     series: [{ data: newData }],
   })
+
+  // 饼图也跟着切范围（它现在是真实数据）
+  loadPieChart2()
 })
 
 onMounted(() => {
