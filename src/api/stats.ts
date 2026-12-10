@@ -1,6 +1,6 @@
 import http from '@/utils/http'
 
-/** 一种内容类型的浏览量（饼图的一个扇区） */
+/** 一个扇区的数据（内容类型 / 设备类型都用这个形状） */
 export interface TypeShare {
   name: string
   value: number
@@ -18,4 +18,12 @@ interface TypeShareRes {
  */
 export const getPageTypes = (range: 'week' | 'month') => {
   return http.post<any, TypeShareRes>('/stats/pageTypes', { range })
+}
+
+/**
+ * 总览页「数据监测」左图：按设备类型统计浏览量（移动端 / 电脑端 / 未知端）。
+ * 设备由服务端从 User-Agent 判断，前端不用传。
+ */
+export const getDevices = (range: 'week' | 'month') => {
+  return http.post<any, TypeShareRes>('/stats/devices', { range })
 }

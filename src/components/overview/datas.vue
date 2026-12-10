@@ -39,7 +39,7 @@
 // 逻辑代码完全保留，不做改动
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 import * as echarts from 'echarts'
-import { getPageTypes } from '@/api/stats'
+import { getDevices, getPageTypes } from '@/api/stats'
 
 const timeRange = ref('week')
 const lineChartRef = ref<HTMLElement | null>(null)
@@ -85,48 +85,88 @@ const initLineChart = () => {
   lineChart.setOption(option)
 }
 
+/** 设备类型的固定配色：和右边「内容类型」用不同的色系，避免两张图同一个颜色代表不同含义 */
+const DEVICE_COLORS: Record<string, string> = {
+  移动端: '#2b5cff',
+  电脑端: '#f56c6c',
+  未知端: '#909399',
+}
+
+/** 没登记过的类型统一用灰色 */
+const FALLBACK_COLOR = '#909399'
+
+/**
+ * 数据监测 · 左图：设备类型占比。
+ *
+ * 数据来自 page_views.device —— 服务端从 User-Agent 判断（mobile / pc / unknown），
+ * 所以前台不用改任何代码，也不用担心前后端判断规则不一致。
+ * 没有数据时显示「暂无数据」，绝不回退到假数据。
+ */
+const renderPieChart1 = (rows: { name: string; value: number }[]) => {
+  if (!pieChart1) return
+
+  const total = rows.reduce((sum, item) => sum + item.value, 0)
+
+  pieChart1.setOption(
+    {
+      tooltip: { trigger: 'item' },
+      legend: {
+        orient: 'vertical',
+        right: '8%',
+        top: 'center',
+        itemWidth: 8,
+        itemHeight: 8,
+        icon: 'circle',
+        textStyle: { color: 'var(--my-text-sub)' },
+      },
+      title: [
+        {
+          text: '设备总数',
+          subtext: total > 0 ? String(total) : '暂无数据',
+          left: '33%',
+          top: '38%',
+          textAlign: 'center',
+          textStyle: { fontSize: 12, color: 'var(--my-text-sub)' },
+          subtextStyle:
+            total > 0
+              ? { fontSize: 20, color: 'var(--my-text-main)', fontWeight: 'bold' }
+              : { fontSize: 13, color: 'var(--my-text-sub)' },
+        },
+      ],
+      series: [
+        {
+          type: 'pie',
+          radius: ['55%', '75%'],
+          center: ['35%', '50%'],
+          avoidLabelOverlap: false,
+          label: { show: false },
+          labelLine: { show: false },
+          data: rows.map((item) => ({
+            ...item,
+            itemStyle: { color: DEVICE_COLORS[item.name] ?? FALLBACK_COLOR },
+          })),
+        },
+      ],
+    },
+    true // notMerge：切换范围时清掉上一批扇区
+  )
+}
+
+/** 拉真实数据 */
+const loadPieChart1 = async () => {
+  try {
+    const res = await getDevices(timeRange.value as 'week' | 'month')
+    renderPieChart1(res.data ?? [])
+  } catch {
+    renderPieChart1([]) // 接口挂了就显示空图
+  }
+}
+
 const initPieChart1 = () => {
   if (!pieChart1Ref.value) return
   pieChart1 = echarts.init(pieChart1Ref.value)
-  const option: echarts.EChartsOption = {
-    tooltip: { trigger: 'item' },
-    legend: {
-      orient: 'vertical',
-      right: '10%',
-      top: 'center',
-      itemWidth: 8,
-      itemHeight: 8,
-      icon: 'circle',
-      formatter: (name: string) => name,
-      textStyle: { color: 'var(--my-text-sub)' }, // 适配
-    },
-    title: [
-      {
-        text: '设备总数',
-        subtext: '234',
-        left: '33%',
-        top: '38%',
-        textAlign: 'center',
-        textStyle: { fontSize: 12, color: 'var(--my-text-sub)' }, // 适配
-        subtextStyle: { fontSize: 20, color: 'var(--my-text-main)', fontWeight: 'bold' }, // 适配
-      },
-    ],
-    series: [
-      {
-        type: 'pie',
-        radius: ['55%', '75%'],
-        center: ['35%', '50%'],
-        avoidLabelOverlap: false,
-        label: { show: false },
-        labelLine: { show: false },
-        data: [
-          { value: 150, name: '移动端', itemStyle: { color: '#2b5cff' } },
-          { value: 84, name: '电脑端', itemStyle: { color: '#f56c6c' } },
-        ],
-      },
-    ],
-  }
-  pieChart1.setOption(option)
+  renderPieChart1([]) // 先画空饼，等接口回来再填
+  loadPieChart1()
 }
 
 /**
@@ -193,7 +233,7 @@ const renderPieChart2 = (rows: { name: string; value: number }[]) => {
           labelLine: { show: false },
           data: rows.map((item) => ({
             ...item,
-            itemStyle: { color: TYPE_COLORS[item.name] },
+            itemStyle: { color: TYPE_COLORS[item.name] ?? FALLBACK_COLOR },
           })),
         },
       ],
@@ -240,7 +280,8 @@ watch(timeRange, (val) => {
     series: [{ data: newData }],
   })
 
-  // 饼图也跟着切范围（它现在是真实数据）
+  // 两张饼图都是真实数据，切范围要一起刷新
+  loadPieChart1()
   loadPieChart2()
 })
 
