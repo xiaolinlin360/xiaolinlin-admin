@@ -27,3 +27,27 @@ export const getPageTypes = (range: 'week' | 'month') => {
 export const getDevices = (range: 'week' | 'month') => {
   return http.post<any, TypeShareRes>('/stats/devices', { range })
 }
+
+/** 折线图的一个点：某一天的浏览量与访客数 */
+export interface TrafficPoint {
+  /** x 轴标签，形如 12-08 */
+  label: string
+  /** 浏览量：当天页面被打开的总次数 */
+  pv: number
+  /** 访客数：当天有多少个不同访客（后端按 IP 哈希去重） */
+  uv: number
+}
+
+interface TrafficRes {
+  code: number
+  message: string
+  data: TrafficPoint[]
+}
+
+/**
+ * 总览页顶部「访问量」折线图：按天返回 PV / UV。
+ * 后端会把区间内没有访问的日子也补成 0，所以点数 = 7 或 30。
+ */
+export const getTraffic = (range: 'week' | 'month') => {
+  return http.post<any, TrafficRes>('/stats/traffic', { range })
+}

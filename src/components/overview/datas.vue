@@ -39,7 +39,7 @@
 // 逻辑代码完全保留，不做改动
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 import * as echarts from 'echarts'
-import { getDevices, getPageTypes } from '@/api/stats'
+import { getDevices, getPageTypes, getTraffic } from '@/api/stats'
 
 const timeRange = ref('week')
 const lineChartRef = ref<HTMLElement | null>(null)
@@ -50,39 +50,90 @@ let lineChart: echarts.ECharts | null = null
 let pieChart1: echarts.ECharts | null = null
 let pieChart2: echarts.ECharts | null = null
 
+/** 折线图两条线的配色 */
+const LINE_COLORS = {
+  pv: '#2b5cff', // 浏览量
+  uv: '#25df06', // 访客数
+}
+
+/**
+ * 渲染「访问量」折线图：每天两个点，PV（浏览量）和 UV（访客数）。
+ *
+ * - PV = 当天页面被打开的总次数
+ * - UV = 当天有多少个不同的访客（后端按 IP 哈希去重）
+ *
+ * 没数据时也照样画出坐标轴（不显示假数据）。
+ */
+const renderLineChart = (points: { label: string; pv: number; uv: number }[]) => {
+  if (!lineChart) return
+
+  lineChart.setOption(
+    {
+      grid: { top: 36, right: 20, bottom: 30, left: 40 },
+      tooltip: { trigger: 'axis' },
+      legend: {
+        top: 0,
+        right: 0,
+        itemWidth: 8,
+        itemHeight: 8,
+        icon: 'circle',
+        textStyle: { color: 'var(--my-text-sub)' },
+      },
+      xAxis: {
+        type: 'category',
+        boundaryGap: false,
+        data: points.map((p) => p.label),
+        axisLine: { lineStyle: { color: 'var(--my-border-color)' } },
+        axisLabel: { color: 'var(--my-text-sub)' },
+      },
+      yAxis: {
+        type: 'value',
+        // 不要写死 max：真实数据可能超过任何预设值（之前写死 100 会被裁掉）
+        minInterval: 1, // 次数是整数，别出现 0.5 这种刻度
+        splitLine: { lineStyle: { type: 'dashed', color: 'var(--my-border-color)' } },
+        axisLabel: { color: 'var(--my-text-sub)' },
+      },
+      series: [
+        {
+          name: '浏览量',
+          type: 'line',
+          smooth: true,
+          symbolSize: 5,
+          lineStyle: { color: LINE_COLORS.pv, width: 2 },
+          itemStyle: { color: LINE_COLORS.pv },
+          areaStyle: { opacity: 0.08, color: LINE_COLORS.pv },
+          data: points.map((p) => p.pv),
+        },
+        {
+          name: '访客数',
+          type: 'line',
+          smooth: true,
+          symbolSize: 5,
+          lineStyle: { color: LINE_COLORS.uv, width: 2, type: 'dashed' },
+          itemStyle: { color: LINE_COLORS.uv },
+          data: points.map((p) => p.uv),
+        },
+      ],
+    },
+    true // notMerge：切范围时整批替换，别把旧数据留在图上
+  )
+}
+
+/** 拉真实数据 */
+const loadLineChart = async () => {
+  try {
+    const res = await getTraffic(timeRange.value as 'week' | 'month')
+    renderLineChart(res.data ?? [])
+  } catch {
+    renderLineChart([]) // 接口挂了就画空坐标轴，不显示假数据
+  }
+}
+
 const initLineChart = () => {
   if (!lineChartRef.value) return
   lineChart = echarts.init(lineChartRef.value)
-  const option: echarts.EChartsOption = {
-    grid: { top: 30, right: 20, bottom: 30, left: 40 },
-    tooltip: { trigger: 'axis' },
-    xAxis: {
-      type: 'category',
-      boundaryGap: false,
-      data: ['01-12', '01-13', '01-14', '01-15', '01-16', '01-17', '01-18'],
-      // 使用 CSS 变量适配颜色
-      axisLine: { lineStyle: { color: 'var(--my-border-color)' } },
-      axisLabel: { color: 'var(--my-text-sub)' },
-    },
-    yAxis: {
-      type: 'value',
-      min: 0,
-      max: 100,
-      splitLine: { lineStyle: { type: 'dashed', color: 'var(--my-border-color)' } },
-      axisLabel: { color: 'var(--my-text-sub)' },
-    },
-    series: [
-      {
-        name: '访问量',
-        type: 'line',
-        smooth: true,
-        showSymbol: false,
-        lineStyle: { color: '#2b5cff', width: 2 },
-        data: [60, 45, 60, 45, 60, 45, 55],
-      },
-    ],
-  }
-  lineChart.setOption(option)
+  renderLineChart([]) // 先画空图，等接口回来再填
+  loadLineChart()
 }
 
 /** 设备类型的固定配色：和右边「内容类型」用不同的色系，避免两张图同一个颜色代表不同含义 */
@@ -91,10 +142,6 @@ const DEVICE_COLORS: Record<string, string> = {
   电脑端: '#f56c6c',
   未知端: '#909399',
 }
-
-/** 没登记过的类型统一用灰色 */
-const FALLBACK_COLOR = '#909399'
-
 /**
  * 数据监测 · 左图：设备类型占比。
  *
@@ -143,7 +190,7 @@ const renderPieChart1 = (rows: { name: string; value: number }[]) => {
           labelLine: { show: false },
           data: rows.map((item) => ({
             ...item,
-            itemStyle: { color: DEVICE_COLORS[item.name] ?? FALLBACK_COLOR },
+            itemStyle: { color: DEVICE_COLORS[item.name] },
           })),
         },
       ],
@@ -233,7 +280,7 @@ const renderPieChart2 = (rows: { name: string; value: number }[]) => {
           labelLine: { show: false },
           data: rows.map((item) => ({
             ...item,
-            itemStyle: { color: TYPE_COLORS[item.name] ?? FALLBACK_COLOR },
+            itemStyle: { color: TYPE_COLORS[item.name] },
           })),
         },
       ],
@@ -265,22 +312,9 @@ const handleResize = () => {
   pieChart2?.resize()
 }
 
-watch(timeRange, (val) => {
-  const newData =
-    val === 'week'
-      ? [60, 45, 60, 45, 60, 45, 55]
-      : [30, 40, 50, 60, 70, 80, 90, 100, 90, 80, 70, 60, 50, 40, 30]
-  lineChart?.setOption({
-    xAxis: {
-      data:
-        val === 'week'
-          ? ['01-12', '01-13', '01-14', '01-15', '01-16', '01-17', '01-18']
-          : Array.from({ length: 15 }, (_, i) => `01-${i + 1}`),
-    },
-    series: [{ data: newData }],
-  })
-
-  // 两张饼图都是真实数据，切范围要一起刷新
+watch(timeRange, () => {
+  // 三张图现在都是真实数据，切范围就一起重新拉一遍
+  loadLineChart()
   loadPieChart1()
   loadPieChart2()
 })
