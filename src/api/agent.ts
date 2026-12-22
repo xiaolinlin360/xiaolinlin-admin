@@ -2,33 +2,38 @@ import http, { url } from '@/utils/http'
 import { readSSE } from '@/utils/sse'
 import { useUserStore } from '@/stores'
 
-/**
- * 一条会话消息：LangChain 的 stored 形状，前端只负责原样存取、不解析。
- * type 是 human / ai / tool / system，正文在 data.content 里。
- */
-export interface AgentMessage {
-  type: 'human' | 'ai' | 'tool' | 'system'
-  data: {
-    content?: string | null
-    tool_calls?: unknown[]
-    tool_call_id?: string
-  }
-}
-
-/** 模型想执行、但被后端拦下来等确认的写操作 */
-export interface AgentToolCall {
+interface ToolCall {
   id: string
   name: string
   args: Record<string, unknown>
 }
 
-/** done 事件带回来的东西（整个流跑完后前端用它对齐状态） */
-export interface AgentDonePayload {
+export interface AgentMessage {
+  type: 'human' | 'ai' | 'tool' | 'system'
+  data: {
+    content?: string | null
+    tool_calls?: ToolCall[]
+    tool_call_id?: string
+  }
+}
+
+export interface AgentAction extends ToolCall {
+  actionId: string
+  status: 'pending' | 'succeeded' | 'cancelled' | 'failed' | 'expired'
+  result: { ok: boolean; data?: unknown; message?: string } | null
+  expiresAt: string
+}
+
+export interface ApprovalState {
+  actions: AgentAction[]
+  pendingActions: AgentAction[]
+  canResume: boolean
+}
+
+export interface AgentDonePayload extends ApprovalState {
   sessionId: string
-  /** done = 跑完了；approval_required = 停在等你确认 */
   status: 'done' | 'approval_required'
-  reply: string
-  history: AgentMessage[]
+  warning?: string
 }
 
 /** 左侧会话列表的一项（后端 GROUP BY 出来的） */
@@ -39,38 +44,26 @@ export interface AgentSession {
   updated_at: string
 }
 
-/** streamChat 的一次请求参数 */
-export interface AgentChatBody {
-  sessionId?: string
-  message?: string
-  history?: AgentMessage[]
-  /** 确认写操作：先把这个调用真正执行掉，再继续聊 */
-  resumeToolId?: string
-  /** 取消写操作：用一条「没执行」的结果把它关掉 */
-  cancelToolId?: string
-}
+// 审批只提交服务端生成的操作 ID 和决定。消息历史、参数都由服务端恢复。
+export type AgentChatBody =
+  | { sessionId?: string; message: string }
+  | { sessionId: string; actionId: string; decision: 'approve' | 'reject' }
+  | { sessionId: string; retry: true }
 
-/**
- * 和 AI 助手对话（SSE 流式）。
- *
- * **不走 axios**：axios 会把响应体收完才交给你，流式就没意义了。
- * 这里用 fetch 读流，见 utils/sse.ts。
- *
- * onEvent 会依次收到这些事件：
- *   start      { sessionId }
- *   token      { text }
- *   step       { id, tool, args }
- *   result     { id, tool, summary }
- *   approval   { tool: { id, name, args } }
- *   done       AgentDonePayload
- *   error      { message }
- */
-export const streamChat = (
-  data: AgentChatBody,
-  onEvent: (event: string, payload: any) => void
-) => {
+type AgentEvent =
+  | ['start', { sessionId: string }]
+  | ['token', { text: string }]
+  | ['step', { id: string; tool: string; args: unknown }]
+  | ['result', { id: string; tool: string; summary: string }]
+  | ['action', AgentAction]
+  | ['approval', { tool: AgentAction }]
+  | ['done', AgentDonePayload]
+  | ['error', { message: string }]
+
+export const streamChat = (data: AgentChatBody, onEvent: (...event: AgentEvent) => void) => {
   const userStore = useUserStore()
-  return readSSE(`${url}/agent/chat/stream`, data, onEvent, {
+  const handle = (event: string, payload: unknown) => onEvent(...([event, payload] as AgentEvent))
+  return readSSE(`${url}/agent/chat/stream`, data, handle, {
     Authorization: userStore.token,
   })
 }
@@ -84,7 +77,7 @@ export const listSessions = () => {
 
 /** 某个会话的全部消息，用来切回去继续聊 */
 export const getSessionMessages = (sessionId: string) => {
-  return http.post<any, { code: number; message: string; data: { messages: AgentMessage[] } }>(
+  return http.post<any, { code: number; message: string; data: ApprovalState & { messages: AgentMessage[] } }>(
     '/agent/messages',
     { sessionId }
   )

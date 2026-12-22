@@ -38,7 +38,7 @@
             <el-icon><MagicStick /></el-icon>
             AI 助手
           </h2>
-          <p class="desc">用自然语言查文章、改文章。写操作一定会先让你确认。</p>
+          <p class="desc">查找或修改博客内容。需要确认的操作会逐项列出。</p>
         </div>
         <span v-if="rounds > 0" class="rounds">本轮已进行 {{ rounds }} 步</span>
       </header>
@@ -93,8 +93,9 @@
                   :class="{ expanded: b.expanded }"
                   title="点一下展开完整参数和结果"
                   @click="toggleBlock(b.id)">
-                  <el-icon class="tool-state" :class="{ done: !b.running }">
+                  <el-icon class="tool-state" :class="{ done: !b.running && (!b.status || b.status === 'succeeded') }">
                     <Loading v-if="b.running" class="is-loading" />
+                    <WarningFilled v-else-if="b.status && b.status !== 'succeeded'" />
                     <CircleCheck v-else />
                   </el-icon>
 
@@ -102,6 +103,9 @@
                     <!-- 折叠状态：一行名字 + 一行摘要 -->
                     <div class="tool-line">
                       <span class="tool-name">{{ b.tool }}</span>
+                      <el-tag v-if="b.status" size="small" :type="statusLabels[b.status].type">
+                        {{ statusLabels[b.status].text }}
+                      </el-tag>
                       <span v-if="!b.expanded" class="tool-args">{{ b.args }}</span>
                       <el-icon class="tool-chev" :class="{ open: b.expanded }">
                         <ArrowRight />
@@ -129,21 +133,30 @@
             </div>
           </template>
 
-          <!-- 待确认的写操作 -->
-          <div v-if="pending" class="approval">
+          <div v-for="action in pending" :key="action.actionId" class="approval">
             <div class="approval-head">
               <el-icon><WarningFilled /></el-icon>
-              模型想执行一个写操作，确认后才会真正落库
+              确认后立即执行这项修改
             </div>
-            <div class="approval-tool">{{ pending.name }}</div>
-            <pre class="approval-args">{{ prettyArgs }}</pre>
+            <div class="approval-tool">{{ action.name }} · {{ new Date(action.expiresAt).toLocaleString() }} 前有效</div>
+            <pre class="approval-args">{{ JSON.stringify(action.args, null, 2) }}</pre>
             <div class="approval-actions">
-              <el-button @click="cancelApprove">取消</el-button>
-              <el-button type="primary" :loading="loading" @click="approve">确认执行</el-button>
+              <el-button :disabled="loading" @click="decide(action, 'reject')">取消</el-button>
+              <el-button type="primary" :disabled="loading" @click="decide(action, 'approve')">
+                确认执行
+              </el-button>
             </div>
           </div>
+          <div v-if="needsReload" class="approval">
+            暂时无法确认最新进度，请重新加载会话。
+            <el-button :disabled="loading" @click="openSession(sessionId)">重新加载</el-button>
+          </div>
+          <div v-else-if="canResume && !loading" class="approval">
+            AI 回复已中断，已完成的操作会保留。
+            <el-button @click="ask({ sessionId, retry: true })">继续生成回复</el-button>
+          </div>
 
-          <div v-if="loading && !pending" class="thinking">
+          <div v-if="loading" class="thinking">
             <el-icon class="is-loading"><Loading /></el-icon>
             思考中…
           </div>
@@ -157,12 +170,12 @@
             type="textarea"
             :rows="2"
             resize="none"
-            placeholder="比如：把《测试》的简介改短一点，然后发布"
-            :disabled="loading"
+            :placeholder="pending.length ? '请先确认或取消待处理的操作' : '比如，把《测试》的简介改短一点，然后发布'"
+            :disabled="blocked"
             @keydown.enter.exact.prevent="send" />
           <div class="composer-foot">
             <span class="hint">Enter 发送 · Shift + Enter 换行</span>
-            <el-button type="primary" :loading="loading" :disabled="!input.trim()" @click="send">
+            <el-button type="primary" :loading="loading" :disabled="blocked || !input.trim()" @click="send">
               发送
             </el-button>
           </div>
@@ -185,14 +198,17 @@ import {
   WarningFilled,
 } from '@element-plus/icons-vue'
 import MarkdownRender from 'markstream-vue'
+import { useUserStore } from '@/stores'
 import {
   deleteSession,
   getSessionMessages,
   listSessions,
   streamChat,
-  type AgentMessage,
+  type AgentAction,
+  type AgentChatBody,
+  type AgentDonePayload,
+  type ApprovalState,
   type AgentSession,
-  type AgentToolCall,
 } from '@/api/agent'
 
 /**
@@ -214,6 +230,8 @@ interface Block {
   args?: string
   summary?: string
   running?: boolean
+  status?: AgentAction['status']
+  actionId?: string
   /** 这一行是否被点开（展开后显示完整参数和完整结果） */
   expanded?: boolean
 }
@@ -230,8 +248,17 @@ const examples = ['列出我最近写过的文章', '把《测试》的简介改
 const sessions = ref<AgentSession[]>([])
 const sessionId = ref('') // 当前会话，空表示还没开始
 const blocks = ref<Block[]>([])
-const history = ref<AgentMessage[]>([]) // 后端回传的原始历史，原样存、原样发
-const pending = ref<AgentToolCall | null>(null) // 等着确认的写操作
+const pending = ref<AgentAction[]>([])
+const canResume = ref(false)
+const needsReload = ref(false)
+const sessionKey = `blog.agent.sessionId.${useUserStore().userData.id ?? 'current'}`
+const statusLabels = {
+  pending: { text: '待确认', type: 'warning' },
+  succeeded: { text: '执行成功', type: 'success' },
+  cancelled: { text: '已取消', type: 'info' },
+  expired: { text: '已过期', type: 'info' },
+  failed: { text: '执行失败', type: 'danger' },
+} as const
 const input = ref('')
 const loading = ref(false)
 const rounds = ref(0)
@@ -240,7 +267,9 @@ const scrollRef = ref<HTMLElement>()
 /** 被用户手动折叠起来的工具链 id（默认展开） */
 const closedGroups = ref<string[]>([])
 
-const prettyArgs = computed(() => JSON.stringify(pending.value?.args ?? {}, null, 2))
+const blocked = computed(
+  () => loading.value || pending.value.length > 0 || needsReload.value || canResume.value
+)
 
 const makeId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
 
@@ -259,15 +288,7 @@ const appendText = (piece: string) => {
 }
 
 /** 工具开始调用：加一个「运行中」的块 */
-const startTool = (data: any) => {
-  // 同一个 callId 可能已经存在（审批通过后重新执行那次），复用原来那块
-  const exist = [...blocks.value].reverse().find((b) => b.kind === 'tool' && b.callId === data.id)
-  if (exist) {
-    exist.running = true
-    exist.summary = ''
-    return
-  }
-
+const startTool = (data: { id: string; tool: string; args: unknown }) => {
   addBlock({
     kind: 'tool',
     content: '',
@@ -279,7 +300,7 @@ const startTool = (data: any) => {
 }
 
 /** 工具返回：按 callId 找回那块，补上结果 */
-const finishTool = (data: any) => {
+const finishTool = (data: { id?: string; tool?: string; summary?: string | null }) => {
   const target = [...blocks.value].reverse().find((b) => b.kind === 'tool' && b.callId === data.id)
   if (target) {
     target.running = false
@@ -367,66 +388,83 @@ const loadSessions = async () => {
   }
 }
 
-/** 切到某个历史会话：把存下来的消息还原成块 */
-const openSession = async (id: string) => {
-  if (loading.value || id === sessionId.value) return
-  try {
-    const res = await getSessionMessages(id)
-    const messages = res.data.messages
+function applyAction(action: AgentAction) {
+  const target = blocks.value.find(b => b.actionId === action.actionId) ??
+    blocks.value.find(b => b.kind === 'tool' && b.callId === action.id && !b.actionId)
+  if (!target) return
+  target.actionId = action.actionId
+  target.running = false
+  target.status = action.status
+  target.tool = action.name
+  target.summary = action.result?.message ?? (action.result
+    ? JSON.stringify(action.result)
+    : statusLabels[action.status].text)
+}
 
-    sessionId.value = id
-    history.value = messages
-    rounds.value = 0
-    pending.value = null
-    closedGroups.value = []
-    blocks.value = []
+function applyState(data: ApprovalState) {
+  pending.value = data.pendingActions
+  canResume.value = data.canResume
+  needsReload.value = false
+  data.actions.forEach(applyAction)
+}
 
-    for (const msg of messages) {
-      const calls = msg.data?.tool_calls as any[] | undefined
+function selectSession(id: string) {
+  sessionId.value = id
+  if (id) sessionStorage.setItem(sessionKey, id)
+  else sessionStorage.removeItem(sessionKey)
+}
 
-      if (msg.type === 'human' && msg.data?.content) {
-        addBlock({ kind: 'user', content: msg.data.content })
-      } else if (msg.type === 'ai' && calls?.length) {
-        // 模型发起的每一次调用都还原成一个工具块
-        for (const call of calls) {
-          addBlock({
-            kind: 'tool',
-            content: '',
-            callId: call.id,
-            tool: call.name,
-            args: JSON.stringify(call.args ?? {}),
-            running: false,
-          })
-        }
-      } else if (msg.type === 'ai' && msg.data?.content) {
-        addBlock({ kind: 'text', content: msg.data.content })
-      } else if (msg.type === 'tool') {
-        // 工具结果补到对应的那块上
-        const target = [...blocks.value]
-          .reverse()
-          .find((b) => b.kind === 'tool' && b.callId === msg.data?.tool_call_id)
-        if (target) target.summary = String(msg.data?.content || '')
+async function restore(id: string) {
+  const { data } = await getSessionMessages(id)
+  selectSession(id)
+  rounds.value = 0
+  closedGroups.value = []
+  blocks.value = []
+  for (const { type, data: msg } of data.messages) {
+    if (type === 'human') addBlock({ kind: 'user', content: msg.content ?? '' })
+    if (type === 'ai') {
+      if (msg.content) addBlock({ kind: 'text', content: msg.content })
+      for (const call of msg.tool_calls ?? []) {
+        addBlock({
+          kind: 'tool', content: '', callId: call.id, tool: call.name,
+          args: JSON.stringify(call.args), running: false,
+        })
       }
     }
+    if (type === 'tool') finishTool({ id: msg.tool_call_id, summary: msg.content })
+  }
+  applyState(data)
+  await toBottom()
+}
 
-    toBottom()
+const openSession = async (id: string) => {
+  if (loading.value) return
+  loading.value = true
+  try {
+    await restore(id)
   } catch {
-    ElMessage.error('加载会话失败')
+    if (sessionId.value === id) {
+      pending.value = []
+      needsReload.value = true
+    }
+  } finally {
+    loading.value = false
   }
 }
 
-/** 新会话：清空当前状态，send 时会由后端生成 sessionId */
 const newSession = () => {
   if (loading.value) return
-  sessionId.value = ''
+  selectSession('')
   blocks.value = []
-  history.value = []
-  pending.value = null
+  pending.value = []
+  canResume.value = false
+  needsReload.value = false
   rounds.value = 0
   closedGroups.value = []
 }
 
 const removeSession = async (id: string) => {
+  if (loading.value) return
   try {
     await ElMessageBox.confirm('删掉这次对话？记录不可恢复。', '提示', {
       type: 'warning',
@@ -438,6 +476,7 @@ const removeSession = async (id: string) => {
   }
 
   try {
+    if (loading.value) return
     await deleteSession(id)
     ElMessage.success('已删除')
     if (id === sessionId.value) newSession()
@@ -447,87 +486,58 @@ const removeSession = async (id: string) => {
   }
 }
 
-/**
- * 真正和后端打交道的地方：发消息、确认写操作，走的都是它。
- *
- * 事件 → 块的对应关系（顺序就按到达顺序，不会错位）：
- *   token    → 追加/新开一个正文块
- *   step     → 加一个「运行中」的工具块
- *   result   → 把那个工具块标成完成，挂上结果摘要
- *   approval → 弹确认卡片，同时把工具块标成「等确认」
- *   done     → 收尾，对齐 history
- *   error    → 加一条系统提示
- */
-const ask = async (payload: {
-  message?: string
-  resumeToolId?: string
-  cancelToolId?: string
-}): Promise<boolean> => {
+function finishTurn(data: AgentDonePayload) {
+  applyState(data)
+  if (data.warning && !data.canResume) addBlock({ kind: 'system', content: data.warning })
+  rounds.value++
+}
+
+async function ask(payload: AgentChatBody) {
+  if (loading.value) return
   loading.value = true
-
-  let finalPayload: any = null
-  let hadError = false
-
+  let done = false
   try {
-    await streamChat(
-      { ...payload, sessionId: sessionId.value, history: history.value },
-      (event, data) => {
-        if (event === 'token') {
-          appendText(data.text)
-          toBottom()
-        } else if (event === 'step') {
-          startTool(data)
-          toBottom()
-        } else if (event === 'result') {
-          finishTool(data)
-          toBottom()
-        } else if (event === 'approval') {
-          pending.value = data.tool
-
-          // 把那条工具块标成「等确认」，不然它会一直转圈
-          const target = [...blocks.value]
-            .reverse()
-            .find((b) => b.kind === 'tool' && b.callId === data.tool?.id)
-          if (target) {
-            target.running = false
-            target.summary = '等待你确认后才会执行'
-          }
-        } else if (event === 'done') {
-          finalPayload = data
-        } else if (event === 'error') {
-          hadError = true
-          addBlock({ kind: 'system', content: data.message || '后端报错了' })
-        }
+    await streamChat(payload, (event, data) => {
+      if (event === 'start') selectSession(data.sessionId)
+      if (event === 'token') appendText(data.text)
+      if (event === 'step') startTool(data)
+      if (event === 'result') finishTool(data)
+      if (event === 'action') {
+        applyAction(data)
+        pending.value = pending.value.filter(a => a.actionId !== data.actionId)
       }
-    )
-
-    if (finalPayload) {
-      sessionId.value = finalPayload.sessionId || sessionId.value
-      history.value = finalPayload.history || history.value
+      if (event === 'error') throw new Error(data.message)
+      if (event === 'done') {
+        finishTurn(data)
+        done = true
+      }
+      toBottom()
+    })
+    if (!done) throw new Error('连接中断')
+  } catch (err) {
+    // 请求可能已经提交。只从服务端恢复审批，绝不根据网络错误重建确认按钮。
+    pending.value = []
+    if (sessionId.value) {
+      try {
+        await restore(sessionId.value)
+      } catch {
+        needsReload.value = true
+      }
     }
-
-    // 只有「等确认」时才留着卡片，其它情况一律收起来
-    if (finalPayload?.status !== 'approval_required') pending.value = null
-
-    rounds.value++
-    await loadSessions()
-    return !hadError
-  } catch (err: any) {
-    addBlock({ kind: 'system', content: `这次调用失败了：${err?.message || '未知错误'}` })
-    return false
+    addBlock({ kind: 'system', content: err instanceof Error ? err.message : '请求失败' })
   } finally {
     loading.value = false
     toBottom()
+    await loadSessions()
   }
 }
 
 const send = () => {
   const text = input.value.trim()
-  if (!text || loading.value) return
+  if (!text || blocked.value) return
   input.value = ''
   addBlock({ kind: 'user', content: text })
-  toBottom()
-  ask({ message: text })
+  ask({ message: text, sessionId: sessionId.value || undefined })
 }
 
 const useExample = (text: string) => {
@@ -535,81 +545,17 @@ const useExample = (text: string) => {
   send()
 }
 
-/**
- * 确认写操作。
- * 不用再插一条「已确认执行」的提示 —— 确认之后，工具链里那块
- * 会自己从「等待你确认后才会执行」变成「执行中 → 完成」。
- */
-const approve = async () => {
-  const tool = pending.value
-  if (!tool) return
+const decide = (action: AgentAction, decision: 'approve' | 'reject') =>
+  ask({ sessionId: sessionId.value, actionId: action.actionId, decision })
 
-  // 一点确认就立刻收起卡片。
-  // 不能等请求跑完再收 —— 那样卡片会带着转圈的按钮一直挂着，
-  // 直到模型把话说完（因为按钮的 loading 绑的是全局 loading）。
-  pending.value = null
-
-  const ok = await ask({ resumeToolId: tool.id })
-
-  // 失败才把卡片还回来，让你能再点一次。
-  // （加 !pending.value 是为了不覆盖「这一轮里又冒出新的待确认操作」）
-  if (!ok && !pending.value) {
-    pending.value = tool
-    addBlock({ kind: 'system', content: '这次没执行成功，可以再点一次「确认执行」' })
+onMounted(async () => {
+  const id = sessionStorage.getItem(sessionKey)
+  if (id) {
+    selectSession(id)
+    await openSession(id)
   }
-}
-
-const cancelApprove = async () => {
-  const tool = pending.value
-  if (!tool) return
-
-  // 同理：先收起卡片，失败再还回来
-  pending.value = null
-
-  loading.value = true
-  let failed = false
-
-  try {
-    await streamChat(
-      { sessionId: sessionId.value, history: history.value, cancelToolId: tool.id },
-      (event, data) => {
-        if (event === 'done') {
-          sessionId.value = data.sessionId || sessionId.value
-          history.value = data.history || history.value
-        }
-        if (event === 'error') {
-          failed = true
-          addBlock({ kind: 'system', content: data.message || '取消失败' })
-        }
-      }
-    )
-  } catch (err: any) {
-    failed = true
-    addBlock({ kind: 'system', content: `取消失败：${err?.message || '未知错误'}` })
-  } finally {
-    loading.value = false
-    toBottom()
-  }
-
-  // 没成功就把卡片还回去，别让它无声无息地消失
-  if (failed) {
-    pending.value = tool
-    return
-  }
-
-  // 真的取消了才标记工具块
-  const target = [...blocks.value]
-    .reverse()
-    .find((b) => b.kind === 'tool' && b.callId === tool.id)
-  if (target) {
-    target.running = false
-    target.summary = '用户取消了这次操作'
-  }
-  addBlock({ kind: 'system', content: '已取消，数据库没有改动。' })
-  toBottom()
-}
-
-onMounted(loadSessions)
+  await loadSessions()
+})
 </script>
 
 <style lang="scss" scoped>

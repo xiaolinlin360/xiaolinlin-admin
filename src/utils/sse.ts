@@ -15,7 +15,7 @@
  */
 
 /** 收到一条事件时回调：event 是事件名，data 是 JSON 解析后的对象 */
-export type SSEHandler = (event: string, data: any) => void
+export type SSEHandler = (event: string, data: unknown) => void
 
 export const readSSE = async (
   url: string,
@@ -47,17 +47,12 @@ export const readSSE = async (
     while ((idx = buffer.indexOf('\n\n')) !== -1) {
       const raw = buffer.slice(0, idx)
       buffer = buffer.slice(idx + 2)
-      console.log(raw)
 
       const event = /^event:\s*(.+)$/m.exec(raw)?.[1].trim() || 'message'
       const data = /^data:\s*(.+)$/m.exec(raw)?.[1].trim()
       if (!data) continue
 
-      try {
-        onEvent(event, JSON.parse(data))
-      } catch {
-        console.warn('[sse] data 解析失败，跳过：', data)
-      }
+      onEvent(event, JSON.parse(data))
     }
   }
 }
